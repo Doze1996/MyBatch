@@ -4,31 +4,33 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>批处理任务流程图</title>
+    <link rel="icon" href="/assets/app-icon.ico" sizes="any" />
+    <link rel="icon" type="image/svg+xml" href="/assets/app-icon.svg" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
     <div class="app">
       <header class="toolbar">
-        <div class="brand">
-          <div class="brand-title">批处理任务流程图</div>
-          <div class="brand-subtitle" id="statusText">未加载数据</div>
+        <div class="toolbar-left">
+          <span class="project-label">当前项目：</span>
+          <div class="project-switch">
+            <button id="projectButton" class="project-button">选择项目</button>
+            <div id="projectMenu" class="project-menu">
+              <div id="projectList"></div>
+              <button id="newProjectBtn" class="project-menu-action">新建项目</button>
+            </div>
+          </div>
+          <span id="statusText" class="status-tail">未加载数据</span>
         </div>
+
         <nav class="tabs" aria-label="页面导航">
           <button class="tab active" data-page="graphPage">流程图</button>
-          <button class="tab" data-page="dataPage">数据管理</button>
-          <button class="tab" data-page="settingsPage">系统设置</button>
+          <button class="tab" data-page="projectPage">项目管理</button>
         </nav>
-        <div class="actions">
-          <button id="reloadBtn">刷新</button>
-        </div>
       </header>
 
       <main id="graphPage" class="page main active">
         <aside class="panel left-panel">
-          <section>
-            <h2>项目</h2>
-            <select id="projectSelect" class="select wide-select"></select>
-          </section>
           <section>
             <h2>查询</h2>
             <div class="combo" id="searchCombo">
@@ -38,28 +40,51 @@
             </div>
             <div class="button-grid">
               <button id="highlightAllBtn">高亮上下游</button>
+              <button id="showAllBtn">显示全量</button>
               <button id="upstreamBtn">只看上游</button>
               <button id="downstreamBtn">只看下游</button>
-              <button id="showAllBtn">显示全量</button>
             </div>
           </section>
+
+          <section>
+            <h2>展示设置</h2>
+            <div class="segmented-control" aria-label="流程方向">
+              <button id="directionLrBtn" class="active" type="button">由左向右</button>
+              <button id="directionTbBtn" type="button">由上到下</button>
+            </div>
+            <div class="segmented-control" aria-label="线条样式">
+              <button id="edgeCurveBtn" class="active" type="button">曲线</button>
+              <button id="edgeLineBtn" type="button">折线</button>
+            </div>
+            <div class="segmented-control" aria-label="冗余关系">
+              <button id="hideRedundantBtn" class="active" type="button">隐藏冗余</button>
+              <button id="showRedundantBtn" type="button">显示冗余</button>
+            </div>
+          </section>
+
           <section>
             <h2>布局</h2>
+            <label class="layout-mode-toggle">
+              <input id="layoutEditToggle" type="checkbox" />
+              <span>锁定布局</span>
+              <span>修改布局</span>
+            </label>
             <div class="button-stack">
-              <button id="saveLayoutBtn">保存布局</button>
-              <button id="discardLayoutBtn">放弃调整</button>
-              <button id="relayoutBtn">重新布局</button>
-              <button id="exportBtn">导出全量 SVG</button>
-              <button id="exportExcelBtn">导出 Excel</button>
+              <button id="saveLayoutBtn" disabled>保存布局</button>
+              <button id="discardLayoutBtn" disabled>放弃调整</button>
+              <button id="relayoutBtn" disabled>重新布局</button>
             </div>
             <div id="layoutStatus" class="hint">没有未保存调整</div>
           </section>
+
           <section>
             <h2>统计</h2>
             <div class="stat-row"><span>任务数</span><strong id="nodeCount">0</strong></div>
             <div class="stat-row"><span>关系数</span><strong id="edgeCount">0</strong></div>
+            <div class="stat-row"><span>冗余关系</span><strong id="redundantEdgeCount">0</strong></div>
             <div class="stat-row"><span>问题数</span><strong id="issueCount">0</strong></div>
           </section>
+
           <section>
             <h2>校验问题</h2>
             <div id="issues" class="issues empty">无</div>
@@ -76,8 +101,18 @@
             <g id="viewport">
               <g id="edgeLayer"></g>
               <g id="nodeLayer"></g>
+              <rect id="selectionRect" class="selection-rect hidden"></rect>
             </g>
           </svg>
+          <div id="graphLoading" class="graph-loading hidden" aria-live="polite">
+            <div class="graph-loading-card">
+              <div class="graph-loading-title">正在加载流程图</div>
+              <div id="graphLoadingText" class="graph-loading-text">准备绘制</div>
+              <div class="graph-loading-bar">
+                <div id="graphLoadingBar" class="graph-loading-bar-fill"></div>
+              </div>
+            </div>
+          </div>
           <div class="zoom-controls" aria-label="缩放控制">
             <button id="zoomInBtn" title="放大">+</button>
             <button id="zoomOutBtn" title="缩小">-</button>
@@ -101,58 +136,54 @@
         </aside>
       </main>
 
-      <main id="dataPage" class="page page-content">
+      <main id="projectPage" class="page page-content">
         <section class="panel wide-panel">
-          <h2>数据导入</h2>
+          <h2>项目操作</h2>
           <div class="form-row">
-            <label>项目名</label>
-            <input id="projectInput" class="text-input" value="test" />
+            <label>项目名称</label>
+            <input id="renameProjectInput" class="text-input" />
           </div>
-          <div class="form-row">
-            <label>配置文件</label>
+          <div class="button-row">
+            <button id="renameProjectBtn">项目改名</button>
+            <button id="deleteProjectBtn">项目删除</button>
+          </div>
+        </section>
+
+        <section class="panel wide-panel">
+          <h2>导入导出</h2>
+          <div class="button-row">
             <label class="file-button">
-              选择并导入
+              导入 Excel
               <input id="fileInput" type="file" accept=".xlsx,.xlsm" />
             </label>
+            <button id="downloadTemplateBtn">导出模板</button>
+            <button id="managerExportExcelBtn">导出 Excel</button>
+            <button id="managerExportSvgBtn">导出 SVG</button>
           </div>
           <div class="hint">
-            Excel 使用 job_metadata 和 job_seq 两个 Sheet。同名项目导入时会覆盖任务配置和关系，已保存的同名任务布局会尽量保留。
-          </div>
-          <div class="button-row">
-            <button id="downloadTemplateBtn">下载 Excel 模板</button>
+            导入只写入当前项目。重复任务保留第一次出现的配置，重复关系自动去重；严重格式或计算错误会回滚。
           </div>
         </section>
 
         <section class="panel wide-panel">
-          <h2>初始化计算</h2>
-          <p class="plain-text">导入后会自动完成校验和初始布局计算。需要重新计算时，选择当前项目后点击重新布局。</p>
-          <div class="button-row">
-            <button id="dataRelayoutBtn">重新计算当前项目布局</button>
+          <h2>类型设置</h2>
+          <div id="typeColorRows" class="type-color-list empty">暂无类型</div>
+          <div class="button-row type-actions">
+            <button id="saveTypeColorsBtn">保存类型设置</button>
           </div>
         </section>
       </main>
 
-      <main id="settingsPage" class="page page-content">
-        <section class="panel wide-panel">
-          <h2>系统设置</h2>
-          <div class="setting-row">
-            <span>关闭窗口行为</span>
-            <strong>关闭窗口并停止服务</strong>
+      <div id="newProjectModal" class="modal hidden">
+        <div class="modal-card">
+          <h2>新建项目</h2>
+          <input id="newProjectName" class="text-input" placeholder="输入项目名称" />
+          <div class="button-row modal-actions">
+            <button id="createProjectBtn">确认</button>
+            <button id="cancelNewProjectBtn">取消</button>
           </div>
-          <div class="setting-row">
-            <span>数据存储</span>
-            <strong>本地 SQLite</strong>
-          </div>
-          <div class="setting-row">
-            <span>导出范围</span>
-            <strong>当前项目</strong>
-          </div>
-          <div class="setting-row">
-            <span>布局保存</span>
-            <strong>手动点击保存后生效</strong>
-          </div>
-        </section>
-      </main>
+        </div>
+      </div>
     </div>
     <script src="/app.js"></script>
   </body>

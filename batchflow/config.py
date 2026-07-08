@@ -21,12 +21,35 @@ def app_data_dir() -> Path:
 DEFAULT_DB_PATH = app_data_dir() / "batchflow.db"
 
 TYPE_COLORS = {
-    1: "#DCEBFA",
-    2: "#DFF3E4",
-    3: "#F7EBCB",
-    4: "#E8E1F5",
-    5: "#F4DCDC",
+    "1": "#DCEBFA",
+    "2": "#DFF3E4",
+    "3": "#F7EBCB",
+    "4": "#E8E1F5",
+    "5": "#F4DCDC",
 }
+
+DEFAULT_TYPE_PALETTE = [
+    "#DCEBFA",
+    "#DFF3E4",
+    "#F7EBCB",
+    "#E8E1F5",
+    "#F4DCDC",
+    "#D8F0EF",
+    "#EDE3D3",
+    "#E2E7F0",
+    "#F1DCE8",
+    "#DDEDD6",
+    "#F3E3C4",
+    "#DADFF4",
+    "#D8ECE4",
+    "#F2DCD5",
+    "#E6E0D4",
+    "#D7E7F2",
+    "#E9DDF0",
+    "#D9EEDC",
+    "#F1E8D0",
+    "#DFE3E8",
+]
 
 DEFAULT_NODE_COLOR = "#E8E8E8"
 NODE_BORDER_COLOR = "#B8C0CC"

@@ -18,7 +18,14 @@ class LocalServer:
         self.host = host
         self.port = port or pick_free_port(host)
         self.url = f"http://{self.host}:{self.port}"
-        self._server = create_server(app, host=self.host, port=self.port)
+        try:
+            self._server = create_server(app, host=self.host, port=self.port)
+        except OSError:
+            if port == 0:
+                raise
+            self.port = pick_free_port(host)
+            self.url = f"http://{self.host}:{self.port}"
+            self._server = create_server(app, host=self.host, port=self.port)
         self._thread = threading.Thread(target=self._server.run, name="local-server", daemon=True)
         self._stopped = threading.Event()
 

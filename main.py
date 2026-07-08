@@ -13,7 +13,7 @@ from batchflow.server import LocalServer
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Batch task flow viewer")
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--db", default=str(DEFAULT_DB_PATH))
     parser.add_argument("--web-only", action="store_true")
     parser.add_argument("--import-file", default="")
@@ -28,8 +28,10 @@ def main() -> int:
         result = import_file(args.import_file, args.project, args.db)
         print(
             f"Imported {result.job_count} jobs and {result.edge_count} dependencies "
-            f"for project {result.project}."
+            f"for project {result.project_name}."
         )
+        for warning in result.warnings:
+            print(f"Warning: {warning['message']}")
         return 0
 
     app = create_app(args.db)

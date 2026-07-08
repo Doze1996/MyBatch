@@ -17,24 +17,24 @@ def excel_export_name(project: str) -> str:
     return f"{safe_project_name(project)}_job_config_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
 
 
-def export_project_excel(conn: sqlite3.Connection, project: str) -> bytes:
+def export_project_excel(conn: sqlite3.Connection, project_id: int) -> bytes:
     metadata_rows = conn.execute(
         """
-        select project, job_nm, job_type, comment1, comment2, comment3
+        select job_nm, job_type, comment1, comment2, comment3
         from job_metadata
-        where project = ?
+        where project_id = ?
         order by job_nm
         """,
-        (project,),
+        (project_id,),
     ).fetchall()
     seq_rows = conn.execute(
         """
-        select project, job_nm, pre_job
+        select job_nm, pre_job
         from job_seq
-        where project = ?
+        where project_id = ?
         order by job_nm, pre_job
         """,
-        (project,),
+        (project_id,),
     ).fetchall()
 
     wb = Workbook()
@@ -44,13 +44,13 @@ def export_project_excel(conn: sqlite3.Connection, project: str) -> bytes:
 
     write_sheet(
         ws_meta,
-        ["project", "job_nm", "job_type", "comment1", "comment2", "comment3"],
+        ["job_nm", "job_type", "comment1", "comment2", "comment3"],
         [list(row) for row in metadata_rows],
         "job_metadata_table",
     )
     write_sheet(
         ws_seq,
-        ["project", "job_nm", "pre_job"],
+        ["job_nm", "pre_job"],
         [list(row) for row in seq_rows],
         "job_seq_table",
     )
@@ -88,10 +88,9 @@ def write_sheet(ws, headers: list[str], rows: list[list], table_name: str) -> No
             cell.border = border
 
     widths = {
-        "project": 22,
         "job_nm": 34,
         "pre_job": 34,
-        "job_type": 12,
+        "job_type": 22,
         "comment1": 26,
         "comment2": 26,
         "comment3": 26,

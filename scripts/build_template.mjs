@@ -12,27 +12,26 @@ metadata.showGridLines = false;
 seq.showGridLines = false;
 
 metadata.getRange("A1:F1").values = [[
-  "project",
   "job_nm",
   "job_type",
   "comment1",
   "comment2",
   "comment3",
 ]];
-metadata.getRange("A2:F6").values = [
-  ["test", "job_extract_user_001", 1, "用户数据抽取", "", ""],
-  ["test", "job_clean_user_011", 2, "用户数据清洗", "", ""],
-  ["test", "job_transform_user_profile_021", 3, "用户画像加工", "", ""],
-  ["test", "job_aggregate_user_daily_031", 4, "用户日汇总", "", ""],
-  ["test", "job_report_user_growth_041", 5, "用户增长报表", "", ""],
+metadata.getRange("A2:E6").values = [
+  ["job_extract_user_001", "extract", "用户数据抽取", "", ""],
+  ["job_clean_user_011", "clean", "用户数据清洗", "", ""],
+  ["job_transform_user_profile_021", "transform", "用户画像加工", "", ""],
+  ["job_aggregate_user_daily_031", "aggregate", "用户日汇总", "", ""],
+  ["job_report_user_growth_041", "report", "用户增长报表", "", ""],
 ];
 
-seq.getRange("A1:C1").values = [["project", "job_nm", "pre_job"]];
-seq.getRange("A2:C5").values = [
-  ["test", "job_clean_user_011", "job_extract_user_001"],
-  ["test", "job_transform_user_profile_021", "job_clean_user_011"],
-  ["test", "job_aggregate_user_daily_031", "job_transform_user_profile_021"],
-  ["test", "job_report_user_growth_041", "job_aggregate_user_daily_031"],
+seq.getRange("A1:B1").values = [["job_nm", "pre_job"]];
+seq.getRange("A2:B5").values = [
+  ["job_clean_user_011", "job_extract_user_001"],
+  ["job_transform_user_profile_021", "job_clean_user_011"],
+  ["job_aggregate_user_daily_031", "job_transform_user_profile_021"],
+  ["job_report_user_growth_041", "job_aggregate_user_daily_031"],
 ];
 
 for (const sheet of [metadata, seq]) {
@@ -46,18 +45,14 @@ for (const sheet of [metadata, seq]) {
   sheet.freezePanes.freezeRows(1);
 }
 
-metadata.getRange("A:F").format.columnWidth = 22;
-metadata.getRange("B:B").format.columnWidth = 34;
-metadata.getRange("D:F").format.columnWidth = 26;
-seq.getRange("A:C").format.columnWidth = 28;
-seq.getRange("B:C").format.columnWidth = 34;
-metadata.getRange("C2:C2000").dataValidation = {
-  rule: { type: "list", values: ["1", "2", "3", "4", "5"] },
-};
+metadata.getRange("A:A").format.columnWidth = 34;
+metadata.getRange("B:B").format.columnWidth = 22;
+metadata.getRange("C:E").format.columnWidth = 26;
+seq.getRange("A:B").format.columnWidth = 34;
 
-const metadataTable = metadata.tables.add("A1:F6", true, "job_metadata_table");
+const metadataTable = metadata.tables.add("A1:E6", true, "job_metadata_table");
 metadataTable.style = "TableStyleMedium2";
-const seqTable = seq.tables.add("A1:C5", true, "job_seq_table");
+const seqTable = seq.tables.add("A1:B5", true, "job_seq_table");
 seqTable.style = "TableStyleMedium2";
 
 const xlsx = await SpreadsheetFile.exportXlsx(workbook);
