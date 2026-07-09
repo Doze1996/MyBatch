@@ -14,13 +14,13 @@ class LayoutEngineError(RuntimeError):
     pass
 
 
-def compute_elk_layout(nodes: list[dict], edges: list[dict]) -> dict[str, tuple[float, float]]:
+def compute_elk_layout(nodes: list[dict], edges: list[dict], direction: str = "lr") -> dict[str, tuple[float, float]]:
     node_exe = shutil.which("node")
     if not node_exe:
         raise LayoutEngineError("ELK layout requires Node.js runtime")
 
     script = Path(__file__).with_name("elk_layout.cjs")
-    payload = {"components": split_components(nodes, edges)}
+    payload = {"components": split_components(nodes, edges), "direction": "DOWN" if direction == "tb" else "RIGHT"}
     startupinfo = None
     creationflags = 0
     if hasattr(subprocess, "STARTUPINFO"):

@@ -262,6 +262,8 @@ def create_app(db_path: str) -> Flask:
     def recompute(project_id: int):
         payload = request.get_json(force=True)
         clear_pinned = bool(payload.get("clear_pinned", False))
+        layout_direction = "tb" if payload.get("layout_direction") == "tb" else "lr"
+        merge_equivalent = bool(payload.get("merge_equivalent", False))
         conn = connect(app.config["DB_PATH"])
         try:
             with conn:
@@ -269,7 +271,13 @@ def create_app(db_path: str) -> Flask:
                 errors = validate_project(conn, project_id)
                 if errors:
                     raise GraphValidationError(errors)
-                recompute_layout(conn, project_id, clear_pinned=clear_pinned)
+                recompute_layout(
+                    conn,
+                    project_id,
+                    clear_pinned=clear_pinned,
+                    layout_direction=layout_direction,
+                    merge_equivalent=merge_equivalent,
+                )
             return jsonify({"ok": True})
         except GraphValidationError as exc:
             return jsonify({"error": str(exc), "errors": exc.errors}), 400

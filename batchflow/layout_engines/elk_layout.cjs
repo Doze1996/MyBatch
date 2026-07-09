@@ -6,13 +6,14 @@ async function main() {
   const input = fs.readFileSync(0, "utf8");
   const payload = JSON.parse(input || "{}");
   const elk = new ELK();
+  const direction = payload.direction === "DOWN" ? "DOWN" : "RIGHT";
   const components = [];
   for (const component of payload.components || []) {
     const graph = {
       id: `component-${component.rank}`,
       layoutOptions: {
         "elk.algorithm": "layered",
-        "elk.direction": "RIGHT",
+        "elk.direction": direction,
         "elk.edgeRouting": "ORTHOGONAL",
         "elk.spacing.nodeNode": "25",
         "elk.layered.spacing.nodeNodeBetweenLayers": "120",

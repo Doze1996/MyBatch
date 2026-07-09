@@ -196,6 +196,7 @@ async function loadGraph() {
   setGraphLoading(true, "正在读取数据", 0);
   try {
     state.fullGraph = await api(`/api/projects/${state.project.id}/graph?include_redundant=1`);
+    state.graphDirection = state.fullGraph.layout_direction === "tb" ? "tb" : "lr";
     applyGraphView();
     state.dirtyPositions.clear();
     state.selectedNodes.clear();
@@ -562,7 +563,10 @@ function setAppBusy(visible, title = "", text = "") {
   if (!el.appBusyOverlay) return;
   el.appBusyOverlay.classList.toggle("hidden", !visible);
   if (el.appBusyTitle) el.appBusyTitle.textContent = title || "正在处理";
-  if (el.appBusyText) el.appBusyText.textContent = text || "请稍候";
+  if (el.appBusyText) {
+    el.appBusyText.textContent = text;
+    el.appBusyText.classList.toggle("hidden", !text);
+  }
 }
 
 function updateGraphLoading(stage, done, total) {
@@ -610,6 +614,7 @@ async function renderGraph() {
         "data-source-offset": edgeMeta.get(key)?.sourceOffset || 0,
         "data-target-offset": edgeMeta.get(key)?.targetOffset || 0,
         "data-route-offset": edgeMeta.get(key)?.routeOffset || 0,
+        "data-line-axis": edgeMeta.get(key)?.lineAxis ?? "",
       });
       fragment.appendChild(path);
     }
@@ -715,8 +720,13 @@ function rawGraphBounds() {
   };
 }
 
+function layoutDirection() {
+  return state.graph.layout_direction === "tb" ? "tb" : "lr";
+}
+
 function displayBox(node) {
-  if (state.graphDirection !== "tb") {
+  const sourceDirection = layoutDirection();
+  if (sourceDirection === state.graphDirection) {
     return {
       x: node.x,
       y: node.y,
@@ -725,12 +735,29 @@ function displayBox(node) {
     };
   }
   const bounds = state.rawBounds || rawGraphBounds();
+  if (sourceDirection === "lr" && state.graphDirection === "tb") {
+    return {
+      x: DISPLAY_MARGIN + (node.y - bounds.minY) * TOP_DOWN_X_SCALE,
+      y: DISPLAY_MARGIN + (node.x - bounds.minX) * TOP_DOWN_Y_SCALE,
+      width: nodeWidth(node),
+      height: nodeHeight(node),
+    };
+  }
   return {
-    x: DISPLAY_MARGIN + (node.y - bounds.minY) * TOP_DOWN_X_SCALE,
-    y: DISPLAY_MARGIN + (node.x - bounds.minX) * TOP_DOWN_Y_SCALE,
+    x: DISPLAY_MARGIN + (node.y - bounds.minY) / TOP_DOWN_Y_SCALE,
+    y: DISPLAY_MARGIN + (node.x - bounds.minX) / TOP_DOWN_X_SCALE,
     width: nodeWidth(node),
     height: nodeHeight(node),
   };
+}
+
+function displayDeltaToRawDelta(dx, dy) {
+  const sourceDirection = layoutDirection();
+  if (sourceDirection === state.graphDirection) return { x: dx, y: dy };
+  if (sourceDirection === "lr" && state.graphDirection === "tb") {
+    return { x: dy / TOP_DOWN_Y_SCALE, y: dx / TOP_DOWN_X_SCALE };
+  }
+  return { x: dy * TOP_DOWN_X_SCALE, y: dx * TOP_DOWN_Y_SCALE };
 }
 
 function displayCenter(node) {
@@ -783,6 +810,32 @@ function buildEdgeMeta(edges) {
   }
 
   const meta = new Map();
+  const sourceLineAxis = new Map();
+  for (const [source, targets] of outgoing.entries()) {
+    const sourceNode = state.nodesById.get(source);
+    if (!sourceNode || targets.length < 2) continue;
+    const sourceBox = displayBox(sourceNode);
+    if (state.graphDirection === "tb") {
+      const y1 = sourceBox.y + sourceBox.height;
+      const targetYs = targets
+        .map((target) => state.nodesById.get(target))
+        .filter(Boolean)
+        .map((targetNode) => displayBox(targetNode).y);
+      if (targetYs.length) {
+        sourceLineAxis.set(source, y1 + (Math.min(...targetYs) - y1) / 2);
+      }
+    } else {
+      const x1 = sourceBox.x + sourceBox.width;
+      const targetXs = targets
+        .map((target) => state.nodesById.get(target))
+        .filter(Boolean)
+        .map((targetNode) => displayBox(targetNode).x);
+      if (targetXs.length) {
+        sourceLineAxis.set(source, x1 + (Math.min(...targetXs) - x1) / 2);
+      }
+    }
+  }
+
   for (const edge of edges) {
     const outList = outgoing.get(edge.source) || [];
     const inList = incoming.get(edge.target) || [];
@@ -793,6 +846,7 @@ function buildEdgeMeta(edges) {
       sourceOffset: 0,
       targetOffset: 0,
       routeOffset: Math.max(-110, Math.min(110, routeOffset)),
+      lineAxis: sourceLineAxis.get(edge.source),
     });
   }
   return meta;
@@ -807,7 +861,7 @@ function edgePath(source, target, meta = { sourceOffset: 0, targetOffset: 0, rou
     const x2 = targetBox.x + targetBox.width / 2;
     const y2 = targetBox.y;
     if (state.edgeStyle === "line") {
-      const midY = (y1 + y2) / 2 + (meta.routeOffset || 0);
+      const midY = Number.isFinite(meta.lineAxis) ? meta.lineAxis : (y1 + y2) / 2 + (meta.routeOffset || 0);
       return `M${x1},${y1} V${midY} H${x2} V${y2}`;
     }
     const distance = Math.max(60, Math.abs(y2 - y1) * 0.5);
@@ -818,7 +872,7 @@ function edgePath(source, target, meta = { sourceOffset: 0, targetOffset: 0, rou
   const x2 = targetBox.x;
   const y2 = targetBox.y + targetBox.height / 2;
   if (state.edgeStyle === "line") {
-    const midX = (x1 + x2) / 2 + (meta.routeOffset || 0);
+    const midX = Number.isFinite(meta.lineAxis) ? meta.lineAxis : (x1 + x2) / 2 + (meta.routeOffset || 0);
     return `M${x1},${y1} H${midX} V${y2} H${x2}`;
   }
   const distance = Math.max(60, Math.abs(x2 - x1) * 0.5);
@@ -992,13 +1046,9 @@ function moveNode(event) {
     const node = state.nodesById.get(id);
     const start = state.drag.positions.get(id);
     if (!node || !start) continue;
-    if (state.graphDirection === "tb") {
-      node.x = clampPosition(start.x + dy / TOP_DOWN_Y_SCALE);
-      node.y = clampPosition(start.y + dx / TOP_DOWN_X_SCALE);
-    } else {
-      node.x = clampPosition(start.x + dx);
-      node.y = clampPosition(start.y + dy);
-    }
+    const rawDelta = displayDeltaToRawDelta(dx, dy);
+    node.x = clampPosition(start.x + rawDelta.x);
+    node.y = clampPosition(start.y + rawDelta.y);
     const rawDx = node.x - start.x;
     const rawDy = node.y - start.y;
     const jobNames = node.job_names && node.job_names.length ? node.job_names : [node.id];
@@ -1028,16 +1078,28 @@ function updateMovedNode(id) {
       break;
     }
   }
+  const affectedSources = new Set([id]);
   for (const path of el.edgeLayer.querySelectorAll(".edge")) {
-    if (path.dataset.source !== id && path.dataset.target !== id) continue;
+    if (path.dataset.target === id) affectedSources.add(path.dataset.source);
+  }
+  const currentMeta = buildEdgeMeta(visibleEdges());
+  for (const path of el.edgeLayer.querySelectorAll(".edge")) {
+    if (!affectedSources.has(path.dataset.source) && path.dataset.target !== id) continue;
     const source = state.nodesById.get(path.dataset.source);
     const target = state.nodesById.get(path.dataset.target);
     if (!source || !target) continue;
-    path.setAttribute("d", edgePath(source, target, {
+    const key = `${path.dataset.source}->${path.dataset.target}`;
+    const meta = currentMeta.get(key) || {
       sourceOffset: Number(path.dataset.sourceOffset || 0),
       targetOffset: Number(path.dataset.targetOffset || 0),
       routeOffset: Number(path.dataset.routeOffset || 0),
-    }));
+    };
+    if (Number.isFinite(meta.lineAxis)) {
+      path.dataset.lineAxis = String(meta.lineAxis);
+    } else {
+      path.dataset.lineAxis = "";
+    }
+    path.setAttribute("d", edgePath(source, target, meta));
   }
 }
 
@@ -1271,12 +1333,16 @@ function showImportError(err) {
 async function relayout() {
   if (!state.project || !state.layoutEditEnabled) return;
   const clear = confirm("是否清空手动调整的位置并重新布局？\n选择“取消”会保留已手动调整的节点。");
-  setAppBusy(true, "正在重新计算布局", "布局计算期间请勿操作");
+  setAppBusy(true, "正在重新计算布局");
   try {
     await api(`/api/projects/${state.project.id}/layout/recompute`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ clear_pinned: clear }),
+      body: JSON.stringify({
+        clear_pinned: clear,
+        layout_direction: state.graphDirection,
+        merge_equivalent: state.mergeEquivalent,
+      }),
     });
     await loadGraph();
   } finally {

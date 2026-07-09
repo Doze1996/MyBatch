@@ -19,6 +19,7 @@ Y_GAP = 132
 COMPONENT_GAP = 220
 MARGIN_X = 80
 MARGIN_Y = 80
+ROOT_FANOUT_ALIGN_THRESHOLD = 8
 EDGE_COLORS = [
     "#6F8FBF",
     "#7FA58A",
@@ -629,30 +630,39 @@ def type_order_ranks(nodes: list[str], layer_by_node: dict[str, int], node_types
     return {job_type: index for index, job_type in enumerate(ordered_types)}
 
 
-def recompute_layout(conn: sqlite3.Connection, project_id: int, clear_pinned: bool) -> None:
+def recompute_layout(
+    conn: sqlite3.Connection,
+    project_id: int,
+    clear_pinned: bool,
+    layout_direction: str = "lr",
+    merge_equivalent: bool = False,
+) -> None:
+    layout_direction = "tb" if layout_direction == "tb" else "lr"
     node_rows = load_nodes(conn, project_id)
-    nodes = [row["job_nm"] for row in node_rows]
+    all_nodes = [row["job_nm"] for row in node_rows]
     node_types = {row["job_nm"]: row["job_type"] or "" for row in node_rows}
     visible_nodes = [row["job_nm"] for row in node_rows if int(row["visible"] or 0) == 1]
-    layout_target_nodes = visible_nodes or nodes
+    layout_target_nodes = visible_nodes or all_nodes
     layout_target_set = set(layout_target_nodes)
     analyze_redundant_edges(conn, project_id)
     edges = load_graph_edges(conn, project_id, include_redundant=False)
-    layout_nodes = [
-        {
-            "id": job_nm,
-            "width": node_width(job_nm),
-            "height": NODE_HEIGHT,
-            "job_type": node_types.get(job_nm, ""),
-        }
-        for job_nm in sorted(layout_target_nodes, key=lambda name: (node_types.get(name, ""), name))
-    ]
-    layout_edges = [
-        {"source": edge["pre_job"], "target": edge["job_nm"]}
+    visible_edges = [
+        edge
         for edge in edges
         if edge["pre_job"] in layout_target_set and edge["job_nm"] in layout_target_set
     ]
-    positions = normalize_layout_positions(compute_layout(layout_nodes, layout_edges))
+    layout_nodes, layout_edges, layout_groups = build_layout_model(
+        node_rows,
+        visible_edges,
+        layout_target_set,
+        node_types,
+        merge_equivalent,
+    )
+    positions = compute_layout(layout_nodes, layout_edges, direction=layout_direction)
+    align_root_fanout_sources(positions, layout_edges, layout_direction)
+    positions = normalize_layout_positions(positions)
+    positions = expand_layout_positions(positions, layout_groups)
+    set_project_layout_direction(conn, project_id, layout_direction)
 
     pinned = set()
     if not clear_pinned:
@@ -697,6 +707,135 @@ def normalize_layout_positions(positions: dict[str, tuple[float, float]]) -> dic
         node_id: (round(x - min_x + MARGIN_X, 2), round(y - min_y + MARGIN_Y, 2))
         for node_id, (x, y) in positions.items()
     }
+
+
+def align_root_fanout_sources(
+    positions: dict[str, tuple[float, float]],
+    layout_edges: list[dict],
+    layout_direction: str,
+) -> None:
+    if not positions:
+        return
+
+    outgoing: dict[str, list[str]] = defaultdict(list)
+    incoming: dict[str, int] = defaultdict(int)
+    for edge in layout_edges:
+        source = str(edge["source"])
+        target = str(edge["target"])
+        if source not in positions or target not in positions:
+            continue
+        outgoing[source].append(target)
+        incoming[target] += 1
+
+    for source, targets in outgoing.items():
+        if incoming.get(source, 0) or len(targets) < ROOT_FANOUT_ALIGN_THRESHOLD:
+            continue
+        child_values = sorted(
+            positions[target][0 if layout_direction == "tb" else 1]
+            for target in targets
+            if target in positions
+        )
+        if len(child_values) < ROOT_FANOUT_ALIGN_THRESHOLD:
+            continue
+        median_value = child_values[len(child_values) // 2]
+        x, y = positions[source]
+        positions[source] = (median_value, y) if layout_direction == "tb" else (x, median_value)
+
+
+def layout_setting_key(project_id: int) -> str:
+    return f"project:{project_id}:layout_direction"
+
+
+def get_project_layout_direction(conn: sqlite3.Connection, project_id: int) -> str:
+    row = conn.execute("select value from app_setting where key = ?", (layout_setting_key(project_id),)).fetchone()
+    return "tb" if row and row["value"] == "tb" else "lr"
+
+
+def set_project_layout_direction(conn: sqlite3.Connection, project_id: int, direction: str) -> None:
+    value = "tb" if direction == "tb" else "lr"
+    conn.execute(
+        """
+        insert into app_setting (key, value)
+        values (?, ?)
+        on conflict(key) do update set value = excluded.value
+        """,
+        (layout_setting_key(project_id), value),
+    )
+
+
+def build_layout_model(
+    node_rows: list[sqlite3.Row],
+    visible_edges: list[dict],
+    layout_target_set: set[str],
+    node_types: dict[str, str],
+    merge_equivalent: bool,
+) -> tuple[list[dict], list[dict], dict[str, list[str]]]:
+    if not merge_equivalent:
+        layout_nodes = [
+            {
+                "id": job_nm,
+                "width": node_width(job_nm),
+                "height": NODE_HEIGHT,
+                "job_type": node_types.get(job_nm, ""),
+            }
+            for job_nm in sorted(layout_target_set, key=lambda name: (node_types.get(name, ""), name))
+        ]
+        layout_edges = [{"source": edge["pre_job"], "target": edge["job_nm"]} for edge in visible_edges]
+        return layout_nodes, layout_edges, {job_nm: [job_nm] for job_nm in layout_target_set}
+
+    parent_map: dict[str, set[str]] = {job_nm: set() for job_nm in layout_target_set}
+    child_map: dict[str, set[str]] = {job_nm: set() for job_nm in layout_target_set}
+    for edge in visible_edges:
+        parent_map[edge["job_nm"]].add(edge["pre_job"])
+        child_map[edge["pre_job"]].add(edge["job_nm"])
+
+    groups: dict[tuple[tuple[str, ...], tuple[str, ...]], list[str]] = defaultdict(list)
+    for job_nm in layout_target_set:
+        key = (tuple(sorted(parent_map[job_nm])), tuple(sorted(child_map[job_nm])))
+        groups[key].append(job_nm)
+
+    layout_groups: dict[str, list[str]] = {}
+    group_by_job: dict[str, str] = {}
+    layout_nodes = []
+    for group_jobs in sorted(groups.values(), key=lambda items: sorted(items)[0]):
+        job_names = sorted(group_jobs)
+        group_id = job_names[0]
+        layout_groups[group_id] = job_names
+        for job_nm in job_names:
+            group_by_job[job_nm] = group_id
+        group_types = {node_types.get(job_nm, "") for job_nm in job_names}
+        layout_nodes.append(
+            {
+                "id": group_id,
+                "width": max(node_width(job_nm) for job_nm in job_names),
+                "height": max(NODE_HEIGHT, 30 + len(job_names) * 20),
+                "job_type": next(iter(group_types)) if len(group_types) == 1 else "",
+            }
+        )
+
+    edge_map: dict[tuple[str, str], dict] = {}
+    for edge in visible_edges:
+        source = group_by_job.get(edge["pre_job"])
+        target = group_by_job.get(edge["job_nm"])
+        if not source or not target or source == target:
+            continue
+        edge_map[(source, target)] = {"source": source, "target": target}
+
+    return layout_nodes, sorted(edge_map.values(), key=lambda item: (item["source"], item["target"])), layout_groups
+
+
+def expand_layout_positions(
+    positions: dict[str, tuple[float, float]],
+    layout_groups: dict[str, list[str]],
+) -> dict[str, tuple[float, float]]:
+    expanded: dict[str, tuple[float, float]] = {}
+    for group_id, job_names in layout_groups.items():
+        if group_id not in positions:
+            continue
+        x, y = positions[group_id]
+        for index, job_nm in enumerate(job_names):
+            expanded[job_nm] = (x, y + index * (NODE_HEIGHT + 12))
+    return expanded
 
 
 def validate_project(conn: sqlite3.Connection, project_id: int) -> list[dict]:
@@ -898,6 +1037,7 @@ def sync_type_colors(conn: sqlite3.Connection, project_id: int) -> None:
 
 def project_graph(conn: sqlite3.Connection, project_id: int, include_redundant: bool = False) -> dict:
     project = conn.execute("select id, name from project where id = ?", (project_id,)).fetchone()
+    layout_direction = get_project_layout_direction(conn, project_id)
     nodes = load_nodes(conn, project_id)
     edges = load_graph_edges(conn, project_id, include_redundant=include_redundant)
     redundant_edge_count = conn.execute(
@@ -1037,6 +1177,7 @@ def project_graph(conn: sqlite3.Connection, project_id: int, include_redundant: 
 
     return {
         "project": dict(project) if project else {"id": project_id, "name": ""},
+        "layout_direction": layout_direction,
         "nodes": sorted(node_payload, key=lambda item: item["id"]),
         "edges": grouped_edges,
         "raw_nodes": sorted(raw_node_payload, key=lambda item: item["id"]),
