@@ -21,6 +21,7 @@ from .graph import (
     validate_project,
 )
 from .importer import ImportFormatError, import_excel_to_project
+from .layout_engines.elk import LayoutEngineError
 
 
 def create_app(db_path: str) -> Flask:
@@ -272,6 +273,8 @@ def create_app(db_path: str) -> Flask:
             return jsonify({"ok": True})
         except GraphValidationError as exc:
             return jsonify({"error": str(exc), "errors": exc.errors}), 400
+        except LayoutEngineError as exc:
+            return jsonify({"error": f"布局计算失败：{exc}"}), 500
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 404
         finally:

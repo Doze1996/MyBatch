@@ -39,26 +39,42 @@
               <div id="searchOptions" class="combo-options"></div>
             </div>
             <div class="button-grid">
-              <button id="highlightAllBtn">高亮上下游</button>
-              <button id="showAllBtn">显示全量</button>
-              <button id="upstreamBtn">只看上游</button>
-              <button id="downstreamBtn">只看下游</button>
+              <button id="highlightAllBtn">高亮全链路</button>
+              <button id="showAllBtn">清除高亮</button>
+              <button id="upstreamBtn">高亮上游</button>
+              <button id="downstreamBtn">高亮下游</button>
             </div>
           </section>
 
           <section>
             <h2>展示设置</h2>
-            <div class="segmented-control" aria-label="流程方向">
-              <button id="directionLrBtn" class="active" type="button">由左向右</button>
-              <button id="directionTbBtn" type="button">由上到下</button>
+            <div class="display-setting">
+              <div class="display-setting-title">流程方向</div>
+              <div class="segmented-control" aria-label="流程方向">
+                <button id="directionLrBtn" class="active" type="button">横向</button>
+                <button id="directionTbBtn" type="button">纵向</button>
+              </div>
             </div>
-            <div class="segmented-control" aria-label="线条样式">
-              <button id="edgeCurveBtn" class="active" type="button">曲线</button>
-              <button id="edgeLineBtn" type="button">折线</button>
+            <div class="display-setting">
+              <div class="display-setting-title">连线样式</div>
+              <div class="segmented-control" aria-label="线条样式">
+                <button id="edgeCurveBtn" class="active" type="button">曲线</button>
+                <button id="edgeLineBtn" type="button">折线</button>
+              </div>
             </div>
-            <div class="segmented-control" aria-label="冗余关系">
-              <button id="hideRedundantBtn" class="active" type="button">隐藏冗余</button>
-              <button id="showRedundantBtn" type="button">显示冗余</button>
+            <div class="display-setting">
+              <div class="display-setting-title">冗余关系</div>
+              <div class="segmented-control" aria-label="冗余关系">
+                <button id="hideRedundantBtn" class="active" type="button">隐藏</button>
+                <button id="showRedundantBtn" type="button">显示</button>
+              </div>
+            </div>
+            <div class="display-setting">
+              <div class="display-setting-title">等价任务</div>
+              <div class="segmented-control" aria-label="等价任务">
+                <button id="unmergeEquivalentBtn" type="button">展开</button>
+                <button id="mergeEquivalentBtn" class="active" type="button">合并</button>
+              </div>
             </div>
           </section>
 
@@ -66,13 +82,13 @@
             <h2>布局</h2>
             <label class="layout-mode-toggle">
               <input id="layoutEditToggle" type="checkbox" />
-              <span>锁定布局</span>
-              <span>修改布局</span>
+              <span>浏览模式</span>
+              <span>调整位置</span>
             </label>
             <div class="button-stack">
-              <button id="saveLayoutBtn" disabled>保存布局</button>
-              <button id="discardLayoutBtn" disabled>放弃调整</button>
-              <button id="relayoutBtn" disabled>重新布局</button>
+              <button id="saveLayoutBtn" disabled>保存位置</button>
+              <button id="discardLayoutBtn" disabled>撤销未保存</button>
+              <button id="relayoutBtn" disabled>重新计算布局</button>
             </div>
             <div id="layoutStatus" class="hint">没有未保存调整</div>
           </section>
@@ -182,6 +198,14 @@
             <button id="createProjectBtn">确认</button>
             <button id="cancelNewProjectBtn">取消</button>
           </div>
+        </div>
+      </div>
+
+      <div id="appBusyOverlay" class="app-busy hidden" aria-live="polite">
+        <div class="app-busy-card">
+          <div class="app-spinner"></div>
+          <div id="appBusyTitle" class="app-busy-title">正在处理</div>
+          <div id="appBusyText" class="app-busy-text">请稍候</div>
         </div>
       </div>
     </div>

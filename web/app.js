@@ -18,7 +18,9 @@ const state = {
   projects: [],
   project: null,
   graph: { nodes: [], edges: [], issues: [], stats: {} },
+  fullGraph: null,
   nodesById: new Map(),
+  rawNodesById: new Map(),
   groupByJob: new Map(),
   groupParents: new Map(),
   groupChildren: new Map(),
@@ -31,6 +33,7 @@ const state = {
   highlightMode: "all",
   layoutEditEnabled: false,
   showRedundantEdges: false,
+  mergeEquivalent: true,
   graphDirection: "lr",
   edgeStyle: "curve",
   view: { x: 0, y: 0, scale: 1 },
@@ -67,6 +70,8 @@ const el = {
   layoutEditToggle: document.getElementById("layoutEditToggle"),
   hideRedundantBtn: document.getElementById("hideRedundantBtn"),
   showRedundantBtn: document.getElementById("showRedundantBtn"),
+  unmergeEquivalentBtn: document.getElementById("unmergeEquivalentBtn"),
+  mergeEquivalentBtn: document.getElementById("mergeEquivalentBtn"),
   directionLrBtn: document.getElementById("directionLrBtn"),
   directionTbBtn: document.getElementById("directionTbBtn"),
   edgeCurveBtn: document.getElementById("edgeCurveBtn"),
@@ -99,6 +104,9 @@ const el = {
   graphLoading: document.getElementById("graphLoading"),
   graphLoadingText: document.getElementById("graphLoadingText"),
   graphLoadingBar: document.getElementById("graphLoadingBar"),
+  appBusyOverlay: document.getElementById("appBusyOverlay"),
+  appBusyTitle: document.getElementById("appBusyTitle"),
+  appBusyText: document.getElementById("appBusyText"),
 };
 
 function svgEl(name, attrs = {}) {
@@ -129,15 +137,35 @@ async function loadProjects(preferredId = null) {
   state.projects = data.projects || [];
   if (!state.projects.length) {
     state.project = null;
+    resetProjectViewState();
     renderProjectMenu();
     renderLayoutStatus();
     return;
   }
   const currentId = preferredId || state.project?.id;
+  const previousId = state.project?.id;
   state.project = state.projects.find((project) => project.id === currentId) || state.projects[0];
+  if (previousId !== state.project.id) resetProjectViewState();
   renderProjectMenu();
   await loadGraph();
   await loadTypeColors();
+}
+
+function resetProjectViewState() {
+  state.selected = "";
+  state.highlightMode = "all";
+  state.showRedundantEdges = false;
+  state.mergeEquivalent = true;
+  state.graphDirection = "lr";
+  state.edgeStyle = "curve";
+  state.selectedNodes.clear();
+  state.dirtyPositions.clear();
+  state.drag = null;
+  state.pan = null;
+  state.boxSelect = null;
+  el.searchInput.value = "";
+  renderSearchOptions("", false);
+  updateDisplayControls();
 }
 
 function renderProjectMenu() {
@@ -151,7 +179,9 @@ function renderProjectMenu() {
     button.textContent = `${project.name} (${project.job_count})`;
     button.title = project.name;
     button.addEventListener("click", async () => {
+      const changed = state.project?.id !== project.id;
       state.project = project;
+      if (changed) resetProjectViewState();
       el.projectMenu.classList.remove("open");
       renderProjectMenu();
       await loadGraph();
@@ -165,7 +195,8 @@ async function loadGraph() {
   if (!state.project) return;
   setGraphLoading(true, "正在读取数据", 0);
   try {
-    state.graph = await api(`/api/projects/${state.project.id}/graph?include_redundant=1`);
+    state.fullGraph = await api(`/api/projects/${state.project.id}/graph?include_redundant=1`);
+    applyGraphView();
     state.dirtyPositions.clear();
     state.selectedNodes.clear();
     state.selected = "";
@@ -180,11 +211,15 @@ async function loadGraph() {
 
 function buildIndexes() {
   state.nodesById = new Map();
+  state.rawNodesById = new Map();
   state.groupByJob = new Map();
   state.groupParents = new Map();
   state.groupChildren = new Map();
   state.parents = new Map();
   state.children = new Map();
+  for (const node of (state.fullGraph?.raw_nodes || state.graph.nodes || [])) {
+    state.rawNodesById.set(node.id, node);
+  }
   for (const node of state.graph.nodes) {
     const jobNames = node.job_names && node.job_names.length ? node.job_names : [node.id];
     node.job_names = jobNames;
@@ -211,6 +246,99 @@ function buildIndexes() {
     state.children.get(edge.source).add(edge.target);
   }
   state.rawBounds = rawGraphBounds();
+}
+
+function applyGraphView() {
+  const payload = state.fullGraph || state.graph;
+  if (!payload) return;
+  const rawNodes = payload.raw_nodes || payload.nodes || [];
+  const rawEdges = payload.raw_edges || payload.original_edges || payload.edges || [];
+  const nodes = state.mergeEquivalent ? buildMergedNodes(rawNodes, rawEdges) : rawNodes;
+  const edges = state.mergeEquivalent ? buildMergedEdges(nodes, rawEdges) : rawEdges;
+  state.graph = {
+    ...payload,
+    nodes,
+    edges,
+    original_edges: rawEdges,
+    stats: {
+      ...(payload.stats || {}),
+      node_count: nodes.length,
+      edge_count: edges.length,
+      merged_node_count: rawNodes.length - nodes.length,
+    },
+  };
+}
+
+function buildMergedNodes(rawNodes, rawEdges) {
+  const visibleIds = new Set(rawNodes.map((node) => node.id));
+  const parentMap = new Map(rawNodes.map((node) => [node.id, new Set()]));
+  const childMap = new Map(rawNodes.map((node) => [node.id, new Set()]));
+  for (const edge of rawEdges) {
+    if (!visibleIds.has(edge.source) || !visibleIds.has(edge.target)) continue;
+    parentMap.get(edge.target).add(edge.source);
+    childMap.get(edge.source).add(edge.target);
+  }
+
+  const groups = new Map();
+  for (const node of rawNodes) {
+    const key = `${[...(parentMap.get(node.id) || [])].sort().join("\u0001")}\u0002${[...(childMap.get(node.id) || [])].sort().join("\u0001")}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(node);
+  }
+
+  return [...groups.values()].map((groupNodes) => {
+    const sorted = [...groupNodes].sort((a, b) => String(a.job_nm).localeCompare(String(b.job_nm)));
+    const base = [...groupNodes].sort((a, b) => Number(a.x) - Number(b.x) || Number(a.y) - Number(b.y) || String(a.job_nm).localeCompare(String(b.job_nm)))[0];
+    const jobNames = sorted.map((node) => node.job_nm);
+    const sameType = new Set(sorted.map((node) => node.job_type)).size === 1;
+    const sameColor = new Set(sorted.map((node) => node.color || "#E8E8E8")).size === 1;
+    return {
+      id: base.job_nm,
+      job_nm: base.job_nm,
+      job_names: jobNames,
+      jobs: sorted.flatMap((node) => node.jobs && node.jobs.length ? node.jobs : [{
+        job_nm: node.job_nm,
+        job_type: node.job_type,
+        comment1: node.comment1,
+        comment2: node.comment2,
+        comment3: node.comment3,
+        type_comment: node.type_comment,
+      }]),
+      job_type: sameType ? base.job_type : "多个类型",
+      comment1: sorted.length === 1 ? base.comment1 : "",
+      comment2: sorted.length === 1 ? base.comment2 : "",
+      comment3: sorted.length === 1 ? base.comment3 : "",
+      type_comment: sameType ? base.type_comment : "",
+      x: Number(base.x || 0),
+      y: Number(base.y || 0),
+      width: Math.max(...sorted.map(nodeWidth)),
+      height: Math.max(NODE_H, 30 + jobNames.length * 20),
+      pinned: sorted.some((node) => Boolean(node.pinned)),
+      color: sameColor ? (base.color || "#E8E8E8") : "#E8E8E8",
+    };
+  }).sort((a, b) => String(a.id).localeCompare(String(b.id)));
+}
+
+function buildMergedEdges(nodes, rawEdges) {
+  const groupByJob = new Map();
+  for (const node of nodes) {
+    const jobNames = node.job_names && node.job_names.length ? node.job_names : [node.id];
+    for (const jobName of jobNames) groupByJob.set(jobName, node.id);
+  }
+  const edgeMap = new Map();
+  for (const edge of rawEdges) {
+    const source = groupByJob.get(edge.source);
+    const target = groupByJob.get(edge.target);
+    if (!source || !target || source === target) continue;
+    const key = `${source}->${target}`;
+    if (!edgeMap.has(key)) {
+      edgeMap.set(key, { source, target, is_redundant: Boolean(edge.is_redundant) });
+    } else {
+      const existing = edgeMap.get(key);
+      existing.is_redundant = existing.is_redundant && Boolean(edge.is_redundant);
+    }
+  }
+  return [...edgeMap.values()].sort((a, b) => a.source.localeCompare(b.source) || a.target.localeCompare(b.target));
 }
 
 function visibleEdges() {
@@ -294,6 +422,19 @@ function setEdgeStyle(style) {
   state.edgeStyle = style;
   updateDisplayControls();
   redrawGraphDisplay(false);
+}
+
+function setMergeEquivalent(merge) {
+  if (state.mergeEquivalent === merge) return;
+  state.mergeEquivalent = merge;
+  state.selected = "";
+  el.searchInput.value = "";
+  state.selectedNodes.clear();
+  applyGraphView();
+  buildIndexes();
+  updateDisplayControls();
+  renderAll();
+  fitGraph();
 }
 
 function renderSearchOptions(query = "", open = true) {
@@ -415,6 +556,13 @@ function setGraphLoading(visible, text = "", percent = 0) {
   el.graphLoading.classList.toggle("hidden", !visible);
   if (el.graphLoadingText) el.graphLoadingText.textContent = text;
   if (el.graphLoadingBar) el.graphLoadingBar.style.width = `${Math.max(0, Math.min(100, percent))}%`;
+}
+
+function setAppBusy(visible, title = "", text = "") {
+  if (!el.appBusyOverlay) return;
+  el.appBusyOverlay.classList.toggle("hidden", !visible);
+  if (el.appBusyTitle) el.appBusyTitle.textContent = title || "正在处理";
+  if (el.appBusyText) el.appBusyText.textContent = text || "请稍候";
 }
 
 function updateGraphLoading(stage, done, total) {
@@ -600,6 +748,8 @@ function updateDisplayControls() {
   el.edgeLineBtn?.classList.toggle("active", state.edgeStyle === "line");
   el.hideRedundantBtn?.classList.toggle("active", !state.showRedundantEdges);
   el.showRedundantBtn?.classList.toggle("active", state.showRedundantEdges);
+  el.unmergeEquivalentBtn?.classList.toggle("active", !state.mergeEquivalent);
+  el.mergeEquivalentBtn?.classList.toggle("active", state.mergeEquivalent);
 }
 
 function buildEdgeMeta(edges) {
@@ -636,12 +786,13 @@ function buildEdgeMeta(edges) {
   for (const edge of edges) {
     const outList = outgoing.get(edge.source) || [];
     const inList = incoming.get(edge.target) || [];
-    const sourceOffset = (outList.indexOf(edge.target) - (outList.length - 1) / 2) * 8;
-    const targetOffset = (inList.indexOf(edge.source) - (inList.length - 1) / 2) * 8;
+    const sourceRank = outList.indexOf(edge.target) - (outList.length - 1) / 2;
+    const targetRank = inList.indexOf(edge.source) - (inList.length - 1) / 2;
+    const routeOffset = (sourceRank * 14) + (targetRank * 7);
     meta.set(`${edge.source}->${edge.target}`, {
-      sourceOffset: Math.max(-30, Math.min(30, sourceOffset)),
-      targetOffset: Math.max(-30, Math.min(30, targetOffset)),
-      routeOffset: Math.max(-90, Math.min(90, sourceOffset * 1.6 + targetOffset * 0.8)),
+      sourceOffset: 0,
+      targetOffset: 0,
+      routeOffset: Math.max(-110, Math.min(110, routeOffset)),
     });
   }
   return meta;
@@ -651,9 +802,9 @@ function edgePath(source, target, meta = { sourceOffset: 0, targetOffset: 0, rou
   const sourceBox = displayBox(source);
   const targetBox = displayBox(target);
   if (state.graphDirection === "tb") {
-    const x1 = sourceBox.x + sourceBox.width / 2 + meta.sourceOffset;
+    const x1 = sourceBox.x + sourceBox.width / 2;
     const y1 = sourceBox.y + sourceBox.height;
-    const x2 = targetBox.x + targetBox.width / 2 + meta.targetOffset;
+    const x2 = targetBox.x + targetBox.width / 2;
     const y2 = targetBox.y;
     if (state.edgeStyle === "line") {
       const midY = (y1 + y2) / 2 + (meta.routeOffset || 0);
@@ -663,9 +814,9 @@ function edgePath(source, target, meta = { sourceOffset: 0, targetOffset: 0, rou
     return `M${x1},${y1} C${x1},${y1 + distance} ${x2},${y2 - distance} ${x2},${y2}`;
   }
   const x1 = sourceBox.x + sourceBox.width;
-  const y1 = sourceBox.y + sourceBox.height / 2 + meta.sourceOffset;
+  const y1 = sourceBox.y + sourceBox.height / 2;
   const x2 = targetBox.x;
-  const y2 = targetBox.y + targetBox.height / 2 + meta.targetOffset;
+  const y2 = targetBox.y + targetBox.height / 2;
   if (state.edgeStyle === "line") {
     const midX = (x1 + x2) / 2 + (meta.routeOffset || 0);
     return `M${x1},${y1} H${midX} V${y2} H${x2}`;
@@ -817,11 +968,18 @@ function startNodeDrag(event, id) {
   }
   const ids = state.selectedNodes.has(id) ? [...state.selectedNodes] : [id];
   const positions = new Map();
+  const rawPositions = new Map();
   for (const nodeId of ids) {
     const selectedNode = state.nodesById.get(nodeId);
-    if (selectedNode) positions.set(nodeId, { x: selectedNode.x, y: selectedNode.y });
+    if (!selectedNode) continue;
+    positions.set(nodeId, { x: selectedNode.x, y: selectedNode.y });
+    const jobNames = selectedNode.job_names && selectedNode.job_names.length ? selectedNode.job_names : [selectedNode.id];
+    for (const jobName of jobNames) {
+      const rawNode = state.rawNodesById.get(jobName);
+      if (rawNode) rawPositions.set(jobName, { x: rawNode.x, y: rawNode.y });
+    }
   }
-  state.drag = { ids, startX: point.x, startY: point.y, positions };
+  state.drag = { ids, startX: point.x, startY: point.y, positions, rawPositions };
   if (ids.length === 1) selectNode(id, false);
 }
 
@@ -840,6 +998,16 @@ function moveNode(event) {
     } else {
       node.x = clampPosition(start.x + dx);
       node.y = clampPosition(start.y + dy);
+    }
+    const rawDx = node.x - start.x;
+    const rawDy = node.y - start.y;
+    const jobNames = node.job_names && node.job_names.length ? node.job_names : [node.id];
+    for (const jobName of jobNames) {
+      const rawNode = state.rawNodesById.get(jobName);
+      const rawStart = state.drag.rawPositions.get(jobName);
+      if (!rawNode || !rawStart) continue;
+      rawNode.x = clampPosition(rawStart.x + rawDx);
+      rawNode.y = clampPosition(rawStart.y + rawDy);
     }
     updateMovedNode(node.id);
   }
@@ -882,7 +1050,11 @@ function endNodeDrag() {
     if (!node) continue;
     const jobNames = node.job_names && node.job_names.length ? node.job_names : [node.id];
     for (const jobName of jobNames) {
-      state.dirtyPositions.set(jobName, { x: node.x, y: node.y });
+      const rawNode = state.rawNodesById.get(jobName);
+      state.dirtyPositions.set(jobName, {
+        x: rawNode ? rawNode.x : node.x,
+        y: rawNode ? rawNode.y : node.y,
+      });
     }
   }
   renderLayoutStatus();
@@ -1099,12 +1271,17 @@ function showImportError(err) {
 async function relayout() {
   if (!state.project || !state.layoutEditEnabled) return;
   const clear = confirm("是否清空手动调整的位置并重新布局？\n选择“取消”会保留已手动调整的节点。");
-  await api(`/api/projects/${state.project.id}/layout/recompute`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ clear_pinned: clear }),
-  });
-  await loadGraph();
+  setAppBusy(true, "正在重新计算布局", "布局计算期间请勿操作");
+  try {
+    await api(`/api/projects/${state.project.id}/layout/recompute`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ clear_pinned: clear }),
+    });
+    await loadGraph();
+  } finally {
+    setAppBusy(false);
+  }
 }
 
 async function saveLayoutChanges() {
@@ -1377,6 +1554,8 @@ el.showRedundantBtn?.addEventListener("click", () => {
   state.showRedundantEdges = true;
   refreshGraphState();
 });
+el.unmergeEquivalentBtn?.addEventListener("click", () => setMergeEquivalent(false));
+el.mergeEquivalentBtn?.addEventListener("click", () => setMergeEquivalent(true));
 el.saveLayoutBtn.addEventListener("click", () => saveLayoutChanges().catch((err) => alert(err.message)));
 el.discardLayoutBtn.addEventListener("click", discardLayoutChanges);
 el.highlightAllBtn.addEventListener("click", () => {

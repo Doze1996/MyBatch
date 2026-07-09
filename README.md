@@ -49,6 +49,11 @@
 
 ## 运行
 
+环境要求：
+
+- Python 3.10+
+- Node.js 18+
+
 安装依赖：
 
 ```bash
@@ -94,6 +99,28 @@ python main.py --db C:\path\to\batchflow.db
 ```
 
 可以通过 `--db` 参数使用其他 SQLite 文件。
+
+## 布局引擎
+
+重新布局使用 ELK Layered 布局引擎。布局引擎通过 `batchflow/layout_engines` 内部接口调用，当前默认引擎写死为 `elk`。
+
+ELK 的运行脚本位于：
+
+```text
+batchflow/layout_engines/elk_layout.cjs
+```
+
+ELK bundle 位于：
+
+```text
+batchflow/vendor/elk.bundled.js
+```
+
+旧版内置布局算法已备份在：
+
+```text
+batchflow/graph_legacy_layout_backup.py
+```
 
 ## 模板和导出
 

@@ -372,12 +372,23 @@ h2 {
   height: 16px;
 }
 
+.display-setting + .display-setting {
+  margin-top: 10px;
+}
+
+.display-setting-title {
+  margin-bottom: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 18px;
+}
+
 .segmented-control {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 4px;
   padding: 4px;
-  margin-bottom: 8px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: #f3f5f8;
@@ -595,6 +606,58 @@ h2 {
 .modal-actions {
   justify-content: flex-end;
   margin-top: 14px;
+}
+
+.app-busy {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: grid;
+  place-items: center;
+  background: rgba(247, 248, 250, 0.76);
+  backdrop-filter: blur(2px);
+  cursor: progress;
+}
+
+.app-busy.hidden {
+  display: none;
+}
+
+.app-busy-card {
+  width: min(320px, calc(100vw - 48px));
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: var(--shadow);
+  text-align: center;
+}
+
+.app-spinner {
+  width: 34px;
+  height: 34px;
+  margin: 0 auto 12px;
+  border: 3px solid #d8dee8;
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: busy-spin 0.8s linear infinite;
+}
+
+.app-busy-title {
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.app-busy-text {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+@keyframes busy-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .stat-row {

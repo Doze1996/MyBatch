@@ -8,6 +8,7 @@ from datetime import datetime
 
 from .config import DEFAULT_NODE_COLOR, DEFAULT_TYPE_PALETTE, NODE_BORDER_COLOR
 from .db import rows_to_dicts
+from .layout_engines import compute_layout
 
 NODE_WIDTH = 230
 NODE_MIN_WIDTH = 230
@@ -393,7 +394,23 @@ def weak_component_ranks(nodes: list[str], edges: list[dict]) -> dict[str, int]:
     return ranks
 
 
-def ordered_layers(nodes: list[str], edges: list[dict], node_types: dict[str, str] | None = None) -> dict[str, tuple[float, float]]:
+def primary_component_nodes(nodes: list[str], edges: list[dict]) -> set[str]:
+    if not nodes:
+        return set()
+    ranks = weak_component_ranks(nodes, edges)
+    counts: dict[int, int] = defaultdict(int)
+    for node in nodes:
+        counts[ranks.get(node, 0)] += 1
+    primary_rank = min(counts, key=lambda rank: (-counts[rank], rank))
+    return {node for node in nodes if ranks.get(node, 0) == primary_rank}
+
+
+def ordered_layers(
+    nodes: list[str],
+    edges: list[dict],
+    node_types: dict[str, str] | None = None,
+    align_nodes: set[str] | None = None,
+) -> dict[str, tuple[float, float]]:
     node_types = node_types or {}
     layer_by_node = assign_type_aware_columns(nodes, edges, node_types)
     component_rank = weak_component_ranks(nodes, edges)
@@ -473,33 +490,18 @@ def ordered_layers(nodes: list[str], edges: list[dict], node_types: dict[str, st
         return fallback
 
     def assign_layer_nodes(layer_nodes: list[str], base_y: float, target_func) -> None:
-        desired = []
-        for index, node in enumerate(layer_nodes):
+        if not layer_nodes:
+            return
+        ordered_nodes = sorted(layer_nodes, key=lambda node: (order[node], node))
+        preferred_slots = []
+        for index, node in enumerate(ordered_nodes):
             fallback = y_positions.get(node, base_y + index * Y_GAP)
-            desired.append((target_func(node, fallback), order[node], node))
-        occupied_slots: set[int] = set()
+            target = target_func(node, fallback)
+            preferred_slots.append(max(0, round((target - base_y) / Y_GAP)))
 
-        def nearest_open_slot(preferred_slot: int) -> int:
-            preferred_slot = max(0, preferred_slot)
-            if preferred_slot not in occupied_slots:
-                return preferred_slot
-            for distance in range(1, len(layer_nodes) + 1):
-                upper = preferred_slot - distance
-                if upper >= 0 and upper not in occupied_slots:
-                    return upper
-                lower = preferred_slot + distance
-                if lower not in occupied_slots:
-                    return lower
-            slot = 0
-            while slot in occupied_slots:
-                slot += 1
-            return slot
-
-        for target, _, node in sorted(desired):
-            preferred_slot = max(0, round((target - base_y) / Y_GAP))
-            slot = nearest_open_slot(preferred_slot)
-            occupied_slots.add(slot)
-            y_positions[node] = base_y + slot * Y_GAP
+        start_slot = max(0, round(sum(slot - index for index, slot in enumerate(preferred_slots)) / len(ordered_nodes)))
+        for index, node in enumerate(ordered_nodes):
+            y_positions[node] = base_y + (start_slot + index) * Y_GAP
 
     for layer in sorted(groups):
         main_nodes = [node for node in groups[layer] if component_rank.get(node, 0) == 0]
@@ -526,7 +528,7 @@ def ordered_layers(nodes: list[str], edges: list[dict], node_types: dict[str, st
     for layer, main_nodes in main_layers.items():
         for node in main_nodes:
             positions[node] = (MARGIN_X + layer * x_gap, y_positions[node])
-    pack_island_components(nodes, edges, node_types, component_rank, positions, x_gap)
+    pack_island_components(nodes, edges, node_types, component_rank, positions, x_gap, align_nodes)
     return positions
 
 
@@ -537,6 +539,7 @@ def pack_island_components(
     component_rank: dict[str, int],
     positions: dict[str, tuple[float, float]],
     x_gap: int,
+    align_nodes: set[str] | None = None,
 ) -> None:
     islands: dict[int, list[str]] = defaultdict(list)
     for node in nodes:
@@ -546,7 +549,10 @@ def pack_island_components(
     if not islands:
         return
 
-    main_width = max((x for x, _ in positions.values()), default=MARGIN_X) - MARGIN_X + x_gap
+    align_positions = [positions[node][0] for node in (align_nodes or set()) if node in positions]
+    main_min_x = min(align_positions, default=min((x for x, _ in positions.values()), default=MARGIN_X))
+    main_max_x = max((x for x, _ in positions.values()), default=MARGIN_X)
+    main_width = main_max_x - main_min_x + x_gap
     available_width = max(main_width, x_gap * 8)
     base_y = max((y for _, y in positions.values()), default=MARGIN_Y) + NODE_HEIGHT + COMPONENT_GAP
 
@@ -597,7 +603,7 @@ def pack_island_components(
 
     y = base_y
     for row in rows:
-        x = MARGIN_X + max(0, (available_width - row["width"]) / 2)
+        x = main_min_x
         for component in row["components"]:
             for col in sorted(component["groups"]):
                 for index, node in enumerate(component["groups"][col]):
@@ -627,9 +633,26 @@ def recompute_layout(conn: sqlite3.Connection, project_id: int, clear_pinned: bo
     node_rows = load_nodes(conn, project_id)
     nodes = [row["job_nm"] for row in node_rows]
     node_types = {row["job_nm"]: row["job_type"] or "" for row in node_rows}
+    visible_nodes = [row["job_nm"] for row in node_rows if int(row["visible"] or 0) == 1]
+    layout_target_nodes = visible_nodes or nodes
+    layout_target_set = set(layout_target_nodes)
     analyze_redundant_edges(conn, project_id)
     edges = load_graph_edges(conn, project_id, include_redundant=False)
-    positions = ordered_layers(nodes, edges, node_types)
+    layout_nodes = [
+        {
+            "id": job_nm,
+            "width": node_width(job_nm),
+            "height": NODE_HEIGHT,
+            "job_type": node_types.get(job_nm, ""),
+        }
+        for job_nm in sorted(layout_target_nodes, key=lambda name: (node_types.get(name, ""), name))
+    ]
+    layout_edges = [
+        {"source": edge["pre_job"], "target": edge["job_nm"]}
+        for edge in edges
+        if edge["pre_job"] in layout_target_set and edge["job_nm"] in layout_target_set
+    ]
+    positions = normalize_layout_positions(compute_layout(layout_nodes, layout_edges))
 
     pinned = set()
     if not clear_pinned:
@@ -641,8 +664,12 @@ def recompute_layout(conn: sqlite3.Connection, project_id: int, clear_pinned: bo
             )
         }
 
-    if clear_pinned:
-        conn.execute("delete from job_layout where project_id = ?", (project_id,))
+    if clear_pinned and layout_target_nodes:
+        placeholders = ",".join("?" for _ in layout_target_nodes)
+        conn.execute(
+            f"delete from job_layout where project_id = ? and job_nm in ({placeholders})",
+            (project_id, *layout_target_nodes),
+        )
 
     for job_nm, (x, y) in positions.items():
         if job_nm in pinned:
@@ -659,6 +686,17 @@ def recompute_layout(conn: sqlite3.Connection, project_id: int, clear_pinned: bo
             """,
             (project_id, job_nm, x, y),
         )
+
+
+def normalize_layout_positions(positions: dict[str, tuple[float, float]]) -> dict[str, tuple[float, float]]:
+    if not positions:
+        return {}
+    min_x = min(x for x, _ in positions.values())
+    min_y = min(y for _, y in positions.values())
+    return {
+        node_id: (round(x - min_x + MARGIN_X, 2), round(y - min_y + MARGIN_Y, 2))
+        for node_id, (x, y) in positions.items()
+    }
 
 
 def validate_project(conn: sqlite3.Connection, project_id: int) -> list[dict]:
@@ -895,6 +933,39 @@ def project_graph(conn: sqlite3.Connection, project_id: int, include_redundant: 
         parent_map[edge["job_nm"]].add(edge["pre_job"])
         child_map[edge["pre_job"]].add(edge["job_nm"])
 
+    raw_node_payload = []
+    for node in nodes:
+        if node["job_nm"] not in visible_node_ids:
+            continue
+        raw_node_payload.append(
+            {
+                "id": node["job_nm"],
+                "job_nm": node["job_nm"],
+                "job_names": [node["job_nm"]],
+                "jobs": [
+                    {
+                        "job_nm": node["job_nm"],
+                        "job_type": node["job_type"],
+                        "comment1": node["comment1"],
+                        "comment2": node["comment2"],
+                        "comment3": node["comment3"],
+                        "type_comment": node["type_comment"],
+                    }
+                ],
+                "job_type": node["job_type"],
+                "comment1": node["comment1"],
+                "comment2": node["comment2"],
+                "comment3": node["comment3"],
+                "type_comment": node["type_comment"],
+                "x": float(node["x"] or 0),
+                "y": float(node["y"] or 0),
+                "width": node_width(node["job_nm"]),
+                "height": NODE_HEIGHT,
+                "pinned": bool(node["pinned"]),
+                "color": node["color"] or DEFAULT_NODE_COLOR,
+            }
+        )
+
     groups: dict[tuple[tuple[str, ...], tuple[str, ...]], list[dict]] = defaultdict(list)
     for node in nodes:
         if node["job_nm"] not in visible_node_ids:
@@ -907,13 +978,14 @@ def project_graph(conn: sqlite3.Connection, project_id: int, include_redundant: 
     for group_nodes in groups.values():
         group_nodes = sorted(group_nodes, key=lambda item: item["job_nm"])
         job_names = [node["job_nm"] for node in group_nodes]
-        group_id = job_names[0]
+        base_node = min(group_nodes, key=lambda item: (float(item["x"] or 0), float(item["y"] or 0), item["job_nm"]))
+        group_id = base_node["job_nm"]
         for job_nm in job_names:
             group_by_job[job_nm] = group_id
         width = max(node_width(job_nm) for job_nm in job_names)
         height = max(NODE_HEIGHT, 30 + len(job_names) * 20)
-        x = min(float(node["x"] or 0) for node in group_nodes)
-        y = min(float(node["y"] or 0) for node in group_nodes)
+        x = float(base_node["x"] or 0)
+        y = float(base_node["y"] or 0)
         first = group_nodes[0]
         same_type = len({node["job_type"] for node in group_nodes}) == 1
         same_color = len({node["color"] or DEFAULT_NODE_COLOR for node in group_nodes}) == 1
@@ -967,6 +1039,12 @@ def project_graph(conn: sqlite3.Connection, project_id: int, include_redundant: 
         "project": dict(project) if project else {"id": project_id, "name": ""},
         "nodes": sorted(node_payload, key=lambda item: item["id"]),
         "edges": grouped_edges,
+        "raw_nodes": sorted(raw_node_payload, key=lambda item: item["id"]),
+        "raw_edges": [
+            {"source": edge["pre_job"], "target": edge["job_nm"], "is_redundant": bool(edge.get("is_redundant"))}
+            for edge in visible_edges
+            if edge["pre_job"] and edge["job_nm"]
+        ],
         "original_edges": [
             {"source": edge["pre_job"], "target": edge["job_nm"], "is_redundant": bool(edge.get("is_redundant"))}
             for edge in visible_edges
@@ -1063,11 +1141,12 @@ def edge_render_meta(edges: list[dict], nodes: dict[str, dict] | None = None) ->
         target = edge["target"]
         out_list = outgoing[source]
         in_list = incoming[target]
-        source_offset = (out_list.index(target) - (len(out_list) - 1) / 2) * 8
-        target_offset = (in_list.index(source) - (len(in_list) - 1) / 2) * 8
+        source_rank = out_list.index(target) - (len(out_list) - 1) / 2
+        target_rank = in_list.index(source) - (len(in_list) - 1) / 2
         meta[(source, target)] = {
-            "source_offset": max(-30, min(30, source_offset)),
-            "target_offset": max(-30, min(30, target_offset)),
+            "source_offset": 0,
+            "target_offset": 0,
+            "route_offset": max(-110, min(110, source_rank * 14 + target_rank * 7)),
             "color": EDGE_COLORS[index % len(EDGE_COLORS)],
             "is_redundant": bool(edge.get("is_redundant")),
         }
@@ -1076,9 +1155,9 @@ def edge_render_meta(edges: list[dict], nodes: dict[str, dict] | None = None) ->
 
 def edge_path(source: dict, target: dict, meta: dict) -> str:
     x1 = source["x"] + source["width"]
-    y1 = source["y"] + source["height"] / 2 + meta["source_offset"]
+    y1 = source["y"] + source["height"] / 2
     x2 = target["x"]
-    y2 = target["y"] + target["height"] / 2 + meta["target_offset"]
+    y2 = target["y"] + target["height"] / 2
     distance = max(60, abs(x2 - x1) * 0.5)
     c1 = x1 + distance
     c2 = x2 - distance
